@@ -2,6 +2,11 @@
 // beside dashboard/ by main.ts) and renders the ranked board, a filterable
 // table, a per-protocol detail view with the model's own inputs and the
 // protocol's farm plan. No network: every byte it shows is in data.js.
+//
+// The page is a radar scope: an instrument readout strip, a signal band
+// carrying the strongest signals in the current view, then the board as the
+// log, then the model. The signal band is the one memorable element; the
+// table stays the working instrument.
 (function () {
   'use strict';
 
@@ -175,6 +180,14 @@
     ].map(stepText);
   };
 
+  // The money move of a farm plan: the third step's action, without its
+  // cost and time tail. The signal band shows it as the teaser for rank 1.
+  const teaserAction = (p) => {
+    const step = farmSteps(p)[2] || '';
+    const at = step.indexOf(' Cost: ');
+    return at >= 0 ? step.slice(0, at) : step;
+  };
+
   const readHash = () => {
     const hash = window.location.hash.replace(/^#/, '');
     if (!hash) return;
@@ -238,27 +251,54 @@
       h('span', { text: 'DefiLlama protocol index' }),
       h('span', { text: DATA.model_version + ' model' })));
 
-  const lede = () => h('section', { class: 'lede' },
-    h('div', null,
-      h('h1', { text: DATA.watchlist_size + ' watchlist protocols, ranked by implied value' }),
-      h('p', { text: 'The watchlist is the floor: every protocol with at least $' +
-        Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. ' +
-        'The early radar ranks every other pre-token protocol too, ' + DATA.early_size +
-        ' of them, so the board is the whole field, not a capped top slice. ' +
-        'Implied value is a model, not a promise.' })),
-    h('div', { class: 'facts' },
-      h('div', { class: 'fact' },
-        h('span', { text: 'Watchlist covered' }),
-        h('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
-      h('div', { class: 'fact' },
-        h('span', { text: 'Pre-token rows scored' }),
-        h('b', { text: String(DATA.board_size) })),
-      h('div', { class: 'fact' },
-        h('span', { text: 'Early rows below the floor' }),
-        h('b', { text: String(DATA.early_size) })),
-      h('div', { class: 'fact' },
-        h('span', { text: 'Live-token protocols set aside' }),
-        h('b', { text: String(DATA.live_size) }))));
+  // The instrument readout: the board's vital figures as one mono strip.
+  const readout = () => h('div', { class: 'readout' },
+    h('span', null, 'Watchlist covered', h('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
+    h('span', null, 'Pre-token rows', h('b', { text: String(DATA.board_size) })),
+    h('span', null, 'Early rows below the floor', h('b', { text: String(DATA.early_size) })),
+    h('span', null, 'Live-token set aside', h('b', { text: String(DATA.live_size) })));
+
+  // The signal band: the strongest signals in the current view, strongest
+  // first by implied value whatever the table's sort is. Rank 1 is the wide
+  // card with the huge readout and the farm plan's money move as its teaser.
+  // Each card opens that protocol's detail view.
+  const signalBand = () => {
+    const top = visibleRows().slice()
+      .sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1))
+      .slice(0, 3);
+    if (top.length === 0) return null;
+    const cards = top.map((r, i) => {
+      const first = i === 0;
+      // The watchlist marker rides on the rank line, never on the meta line:
+      // the meta is a fixed-width readout and a trailing marker wraps
+      // mid-phrase on narrow cards (seen in the first screenshots).
+      const rankLabel = (first ? 'Strongest signal · Rank 1' : 'Rank ' + r.rank) +
+        (isWatchlist(r) ? ' · watchlist' : '');
+      const meta = 'TVL ' + fmtUsd(r.tvl_usd) + ' · 7d ' + fmtPct(r.change_7d) +
+        ' · ' + fmtAge(r.age_days);
+      return h('article', {
+        class: 'signal' + (first ? ' first' : ''),
+        tabindex: '0', role: 'button',
+        'aria-label': 'Open detail for ' + r.name,
+        onclick: () => openDetail(r.slug),
+        onkeydown: (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); }
+        },
+      },
+      h('span', { class: 'sig-rank', text: rankLabel }),
+      h('h3', { text: r.name }),
+      h('span', { class: 'sig-value', text: fmtUsd(r.implied_value_usd) }),
+      h('span', { class: 'sig-meta', text: meta }),
+      first ? h('span', { class: 'sig-action', text: teaserAction(r) }) : null);
+    });
+    return h('section', { class: 'signals', 'aria-label': 'Strongest signals' }, cards);
+  };
+
+  const ledeLine = () => h('p', { class: 'lede-line', text:
+    'Every pre-token protocol, ranked by what its launch would be worth. ' +
+    'The watchlist is the floor: every protocol with at least $' +
+    Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record, plus ' +
+    DATA.early_size + ' early ones below it. Implied value is a model, not a promise.' });
 
   const controls = () => {
     const categories = Array.from(new Set(DATA.rows.map((r) => r.category || 'Other'))).sort();
@@ -266,7 +306,7 @@
       DATA.rows.reduce((acc, r) => acc.concat(r.chains || []), []),
     )).sort();
     const search = h('input', {
-      type: 'search', id: 'q', placeholder: 'Search name, category or chain',
+      type: 'search', id: 'q', placeholder: 'Search the board',
       value: state.q, 'aria-label': 'Search the board',
     });
     search.addEventListener('input', () => { state.q = search.value; writeHash(); render(); });
@@ -439,18 +479,19 @@
     dialog.textContent = '';
     const steps = farmSteps(row);
     const recomputed = impliedOf(row, DATA.model);
-    const checkNote = 'Model ' + DATA.model_version +
-      ': the same function scores every protocol. The page recomputes this row as ' +
+    const checkNote = 'Model ' + DATA.model_version + ': the page recomputes this row as ' +
       fmtUsd(recomputed) +
       (recomputed === row.implied_value_usd
         ? ', the same number board.json carries.'
         : ', which differs from the board: the data would be stale.') +
-      ' This is an estimate, not a price.';
+      ' An estimate, not a price.';
     dialog.appendChild(h('div', { class: 'detail-head' },
       h('div', null,
         h('span', { class: 'brand-name', text: 'Rank ' + row.rank + ' of ' + DATA.board_size + (isWatchlist(row) ? ' - watchlist' : '') }),
         h('h2', { id: 'detail-title', text: row.name }),
-        h('p', { class: 'sub', text: (row.category || 'Other') + ' on ' + (row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain') })),
+        h('p', { class: 'sub', text: (row.category || 'Other') + ' on ' + (row.chains && row.chains.length ? row.chains.join(', ') : 'an unnamed chain') }),
+        h('p', { class: 'detail-value num', text: fmtUsd(row.implied_value_usd) }),
+        h('p', { class: 'detail-value-label', text: 'Implied value · model ' + DATA.model_version })),
       h('button', { class: 'close', type: 'button', 'aria-label': 'Close details', text: 'Close', onclick: () => dialog.close() })));
     dialog.appendChild(h('section', { class: 'detail-section' },
       h('h3', { text: 'Implied value' }),
@@ -483,7 +524,12 @@
     app.textContent = '';
     const shell = h('div', { class: 'shell' });
     shell.appendChild(header());
-    shell.appendChild(lede());
+    shell.appendChild(readout());
+    if (state.tab === 'pre-token') {
+      const band = signalBand();
+      if (band) shell.appendChild(band);
+      shell.appendChild(ledeLine());
+    }
     shell.appendChild(controls());
     shell.appendChild(state.tab === 'pre-token' ? boardTable() : liveTable());
     if (state.tab === 'pre-token') shell.appendChild(modelPanel());
@@ -495,6 +541,15 @@
 
   readHash();
   render();
+  // Back and forward buttons change the hash without reloading: re-read it
+  // and re-render, so a deep link taken back still opens its detail view.
+  // replaceState (writeHash) does not fire this event, so there is no loop.
+  window.addEventListener('hashchange', () => {
+    state.q = ''; state.category = 'all'; state.chain = 'all'; state.watchOnly = false; state.selected = null;
+    readHash();
+    if (!state.selected && dialog.open) dialog.close();
+    render();
+  });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && dialog.open) dialog.close();
   });
